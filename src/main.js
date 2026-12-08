@@ -1,5 +1,6 @@
 
 import Phaser from "phaser";
+import "./style.css";
 
 // ==========================================
 // GAME SETTINGS
@@ -21,8 +22,14 @@ const config = {
     },
 
     scale: {
-        mode: Phaser.Scale.FIT,
+        // Fill the whole screen and let the layout adapt on resize
+        mode: Phaser.Scale.RESIZE,
         autoCenter: Phaser.Scale.CENTER_BOTH,
+    },
+
+    input: {
+        // Allow tapping with several fingers on phones
+        activePointers: 3,
     },
 
     scene: {
@@ -53,6 +60,38 @@ let livesText;
 let pauseOverlay;
 let pauseButton;
 let resumeText;
+let pauseShade;
+
+let backgroundImage;
+let backgroundShade;
+let groundTexture;
+
+let titleText;
+let instructionsText;
+let fullscreenButton;
+let jumpButton;
+let jumpButtonLabel;
+
+let gameOverShade = null;
+let gameOverOverlay = null;
+
+// ==========================================
+// RESPONSIVE LAYOUT
+// ==========================================
+
+const GROUND_HEIGHT = 70;
+const GROUND_BOTTOM_MARGIN = 25;
+
+let viewWidth = 900;
+let viewHeight = 500;
+let groundTop = 405;
+
+let speedScale = 1;
+let hudScale = 1;
+let overlayScale = 1;
+
+let isTouchDevice = false;
+let hasTriedAutoFullscreen = false;
 
 // ==========================================
 // GAME VALUES
@@ -70,7 +109,6 @@ let boostSpawnTimer = 0;
 let isBoostActive = false;
 let boostTimer = 0;
 
-const groundY = 420;
 const startingSpeed = 450;
 let normalSpeed = startingSpeed;
 
@@ -96,7 +134,12 @@ const highScoreKey = "runBroHighScore";
 // CREATE THE GAME
 // ==========================================
 
-new Phaser.Game(config);
+const game = new Phaser.Game(config);
+
+// Handy while developing: inspect the running game from the browser console
+if (import.meta.env.DEV) {
+    window.__RUN_BRO__ = game;
+}
 
 // ==========================================
 // LOAD GAME ASSETS
@@ -132,6 +175,9 @@ function create() {
     gameOver = false;
     isPaused = false;
 
+    gameOverShade = null;
+    gameOverOverlay = null;
+
     obstacleTimer = 0;
     boostSpawnTimer = 0;
     gameTime = 0;
@@ -150,26 +196,29 @@ function create() {
     // Load saved high score
     highScore = Number(localStorage.getItem(highScoreKey)) || 0;
 
+    // Phones and tablets get bigger touch controls
+    isTouchDevice =
+        window.matchMedia("(pointer: coarse)").matches ||
+        navigator.maxTouchPoints > 0;
+
     // ======================================
-    // GROUND
+    // BACKGROUND
     // ======================================
 
-    this.add.image(450, 250, "forest-background")
-        .setDisplaySize(900, 500)
+    backgroundImage = this.add.image(0, 0, "forest-background")
         .setDepth(-10);
 
-    this.add.rectangle(450, 250, 900, 500, 0x000000, 0.18)
+    backgroundShade = this.add.rectangle(0, 0, 10, 10, 0x000000, 0.18)
         .setDepth(-9);
 
     ground = this.add.rectangle(
-        450, 440, 900, 70, 0x555555
+        0, 0, 10, GROUND_HEIGHT, 0x555555
     );
     ground.setDepth(0);
 
     this.physics.add.existing(ground, true);
 
-    this.add.image(450, 425, "zombie-land")
-        .setDisplaySize(900, 110)
+    groundTexture = this.add.image(0, 0, "zombie-land")
         .setDepth(-1);
 
     // ======================================
@@ -263,26 +312,34 @@ function create() {
     // MOBILE CONTROLS
     // ======================================
 
+    // Multi-touch support (jump with one finger, tap pause with another)
+    this.input.addPointer(2);
+
     this.input.on("pointerdown", (pointer, currentlyOver) => {
 
+        // First tap on a phone enters fullscreen (a tap counts as a gesture)
+        if (
+            isTouchDevice &&
+            !hasTriedAutoFullscreen &&
+            (!currentlyOver || currentlyOver.length === 0)
+        ) {
+            hasTriedAutoFullscreen = true;
+            enterFullscreen.call(this);
+        }
+
+        // Taps on buttons are handled by the buttons themselves
         if (currentlyOver && currentlyOver.length > 0) {
             return;
         }
 
-        if (
-            !gameOver &&
-            !isPaused &&
-            player.body.touching.down
-        ) {
-            player.body.setVelocityY(-500);
-        }
+        tryJump();
     });
 
     // ======================================
     // GAME TITLE
     // ======================================
 
-    this.add.text(20, 12, "RUN BRO", {
+    titleText = this.add.text(0, 0, "RUN BRO", {
         fontSize: "38px",
         color: "#ffffff",
         fontStyle: "bold",
@@ -292,7 +349,7 @@ function create() {
     // SCORE
     // ======================================
 
-    scoreText = this.add.text(20, 70, "Score: 0", {
+    scoreText = this.add.text(0, 0, "Score: 0", {
         fontSize: "18px",
         color: "#ffffff",
     }).setShadow(2, 2, "#000000", 4);
@@ -302,7 +359,7 @@ function create() {
     // ======================================
 
     highScoreText = this.add.text(
-        20, 96, `Best: ${highScore}`, {
+        0, 0, `Best: ${highScore}`, {
             fontSize: "16px",
             color: "#ffff00",
         }
@@ -313,7 +370,7 @@ function create() {
     // ======================================
 
     livesText = this.add.text(
-        20, 120, "LIVES: ♥ ♥ ♥", {
+        0, 0, "LIVES: ♥ ♥ ♥", {
             fontSize: "18px",
             color: "#A8C77A",
             fontStyle: "bold",
@@ -325,31 +382,62 @@ function create() {
     // ======================================
 
     boostText = this.add.text(
-        500, 22, "BOOST: READY", {
+        0, 0, "BOOST: READY", {
             fontSize: "18px",
             color: "#ffd60a",
         }
-    ).setShadow(2, 2, "#000000", 4);
+    ).setOrigin(1, 0).setShadow(2, 2, "#000000", 4);
 
     // ======================================
     // PAUSE BUTTON
     // ======================================
 
     pauseButton = this.add.text(
-        720, 18, "PAUSE", {
+        0, 0, "PAUSE", {
             fontSize: "18px",
             color: "#ffffff",
             backgroundColor: "#444444",
             padding: { x: 12, y: 6 },
         }
-    );
+    ).setOrigin(1, 0);
 
     pauseButton.setInteractive({ useHandCursor: true });
     pauseButton.setDepth(10);
 
     // ======================================
+    // FULLSCREEN BUTTON
+    // ======================================
+
+    fullscreenButton = this.add.text(
+        0, 0, "FULL", {
+            fontSize: "18px",
+            color: "#ffffff",
+            backgroundColor: "#444444",
+            padding: { x: 12, y: 6 },
+        }
+    ).setOrigin(1, 0);
+
+    fullscreenButton.setInteractive({ useHandCursor: true });
+    fullscreenButton.setDepth(10);
+
+    // iOS Safari can't fullscreen a canvas, so hide the button there.
+    // Adding the game to the home screen still launches it fullscreen.
+    if (!isFullscreenAvailable()) {
+        fullscreenButton.setVisible(false);
+    }
+
+    fullscreenButton.on("pointerdown", () => {
+        toggleFullscreen.call(this);
+    });
+
+    // ======================================
     // PAUSE SCREEN
     // ======================================
+
+    pauseShade = this.add.rectangle(0, 0, 10, 10, 0x000000, 0.55)
+        .setOrigin(0, 0)
+        .setDepth(998)
+        .setVisible(false);
 
     const pauseBackground = this.add.rectangle(
         0, 0, 400, 220, 0x000000, 0.9
@@ -374,13 +462,13 @@ function create() {
 
     resumeText.setInteractive({ useHandCursor: true });
 
-    pauseOverlay = this.add.container(450, 250, [
+    pauseOverlay = this.add.container(0, 0, [
         pauseBackground,
         pauseTitle,
         resumeText,
     ]);
 
-    pauseOverlay.setDepth(1000);
+    pauseOverlay.setDepth(999);
     pauseOverlay.setVisible(false);
 
     // Pause button interaction
@@ -402,10 +490,468 @@ function create() {
     // INSTRUCTIONS
     // ======================================
 
-    this.add.text(300, 20, "Press SPACE or UP to jump", {
-        fontSize: "16px",
-        color: "#ffffff",
+    instructionsText = this.add.text(
+        0, 0,
+        isTouchDevice ? "TAP TO JUMP" : "SPACE / ↑ TO JUMP",
+        {
+            fontSize: "16px",
+            color: "#ffffff",
+        }
+    ).setOrigin(0.5, 0).setShadow(2, 2, "#000000", 4);
+
+    // ======================================
+    // ON-SCREEN JUMP BUTTON (TOUCH)
+    // ======================================
+
+    if (isTouchDevice) {
+
+        jumpButton = this.add.circle(0, 0, 44, 0x0b1117, 0.35)
+            .setStrokeStyle(3, 0xa8c77a, 0.85)
+            .setDepth(50)
+            .setInteractive({ useHandCursor: true });
+
+        jumpButtonLabel = this.add.text(0, 0, "JUMP", {
+            fontSize: "16px",
+            color: "#ffffff",
+            fontStyle: "bold",
+        }).setOrigin(0.5).setDepth(51);
+
+        jumpButton.on("pointerdown", () => {
+            jumpButton.setScale(0.92);
+            tryJump();
+        });
+
+        const releaseJumpButton = () => {
+            jumpButton.setScale(1);
+        };
+
+        jumpButton.on("pointerup", releaseJumpButton);
+        jumpButton.on("pointerout", releaseJumpButton);
+    }
+
+    // ======================================
+    // RESPONSIVE LAYOUT + FULLSCREEN EVENTS
+    // ======================================
+
+    const onResize = (gameSize) => {
+        applyLayout.call(this, gameSize.width, gameSize.height);
+    };
+
+    const onFullscreenChange = () => {
+        updateFullscreenLabel.call(this);
+    };
+
+    this.scale.on("resize", onResize);
+    document.addEventListener("fullscreenchange", onFullscreenChange);
+    document.addEventListener("webkitfullscreenchange", onFullscreenChange);
+
+    this.events.once("shutdown", () => {
+        this.scale.off("resize", onResize);
+        document.removeEventListener("fullscreenchange", onFullscreenChange);
+        document.removeEventListener("webkitfullscreenchange", onFullscreenChange);
     });
+
+    applyLayout.call(this, this.scale.width, this.scale.height);
+    updateFullscreenLabel.call(this);
+}
+
+// ==========================================
+// RESPONSIVE LAYOUT
+// ==========================================
+
+function getSafeAreaInsets() {
+
+    let probe = document.getElementById("safe-area-probe");
+
+    if (!probe) {
+        probe = document.createElement("div");
+        probe.id = "safe-area-probe";
+        probe.setAttribute("aria-hidden", "true");
+        probe.style.cssText = [
+            "position: fixed",
+            "top: 0",
+            "left: 0",
+            "width: 0",
+            "height: 0",
+            "visibility: hidden",
+            "pointer-events: none",
+            "padding-top: env(safe-area-inset-top, 0px)",
+            "padding-right: env(safe-area-inset-right, 0px)",
+            "padding-bottom: env(safe-area-inset-bottom, 0px)",
+            "padding-left: env(safe-area-inset-left, 0px)",
+        ].join(";");
+
+        document.body.appendChild(probe);
+    }
+
+    const style = window.getComputedStyle(probe);
+
+    return {
+        top: parseFloat(style.paddingTop) || 0,
+        right: parseFloat(style.paddingRight) || 0,
+        bottom: parseFloat(style.paddingBottom) || 0,
+        left: parseFloat(style.paddingLeft) || 0,
+    };
+}
+
+function applyLayout(width, height) {
+
+    width = Math.max(320, Math.round(width));
+    height = Math.max(240, Math.round(height));
+
+    const insets = getSafeAreaInsets();
+
+    viewWidth = width;
+    viewHeight = height;
+
+    // Keep the game readable and playable at any screen size
+    speedScale = Phaser.Math.Clamp(width / 900, 0.42, 1.35);
+    hudScale = Phaser.Math.Clamp(height / 500, 0.62, 1.15);
+    overlayScale = Phaser.Math.Clamp(
+        Math.min(width / 520, height / 350), 0.7, 1.1
+    );
+
+    const previousGroundTop = groundTop;
+    const playerFootOffset = player && player.body
+        ? getPlayerFootOffset()
+        : 32;
+    const playerWasGrounded = Boolean(
+        player && player.y >= previousGroundTop - playerFootOffset - 2
+    );
+
+    groundTop = height - GROUND_BOTTOM_MARGIN - GROUND_HEIGHT;
+    const dy = groundTop - previousGroundTop;
+
+    this.physics.world.setBounds(0, 0, width, height);
+
+    // ======================================
+    // BACKGROUND: COVER THE WHOLE SCREEN
+    // ======================================
+
+    const background = this.textures
+        .get("forest-background")
+        .getSourceImage();
+
+    const cover = Math.max(
+        width / background.width,
+        height / background.height
+    );
+
+    backgroundImage
+        .setDisplaySize(background.width * cover, background.height * cover)
+        .setPosition(width / 2, height / 2);
+
+    backgroundShade
+        .setDisplaySize(width, height)
+        .setPosition(width / 2, height / 2);
+
+    // ======================================
+    // GROUND
+    // ======================================
+
+    ground.setSize(width, GROUND_HEIGHT);
+    ground.setPosition(width / 2, groundTop + GROUND_HEIGHT / 2);
+    ground.body.updateFromGameObject();
+
+    groundTexture
+        .setDisplaySize(width, 110)
+        .setPosition(width / 2, groundTop + 20);
+
+    // ======================================
+    // KEEP EVERYTHING ON THE GROUND
+    // ======================================
+
+    if (player && player.body) {
+        player.x = Phaser.Math.Clamp(width * 0.16, 80, 150);
+
+        if (playerWasGrounded) {
+            // Standing (or was about to land): keep the feet on the ground.
+            player.y = groundTop - playerFootOffset;
+            player.body.setVelocityY(0);
+        } else {
+            // Mid-jump: preserve the height above the ground.
+            player.y += dy;
+        }
+
+        player.body.updateFromGameObject();
+    }
+
+    if (zombie) {
+        zombie.y = groundTop - 20;
+    }
+
+    if (obstacles) {
+        obstacles.getChildren().forEach((obstacle) => {
+            obstacle.y += dy;
+        });
+    }
+
+    if (boosts) {
+        boosts.getChildren().forEach((boost) => {
+            boost.y += dy;
+        });
+    }
+
+    // ======================================
+    // HUD
+    // ======================================
+
+    const padLeft = Math.round(18 + 6 * hudScale + insets.left);
+    const padRight = Math.round(18 + 6 * hudScale + insets.right);
+    const padTop = Math.round(10 * hudScale + insets.top);
+
+    const titleSize = Math.max(24, Math.round(38 * hudScale));
+    const smallSize = Math.max(12, Math.round(18 * hudScale));
+    const tinySize = Math.max(11, Math.round(16 * hudScale));
+
+    titleText
+        .setFontSize(titleSize)
+        .setPosition(padLeft, padTop);
+
+    let stackY = padTop + titleSize + Math.round(8 * hudScale);
+
+    scoreText
+        .setFontSize(smallSize)
+        .setPosition(padLeft, stackY);
+
+    stackY += Math.round(26 * hudScale);
+
+    highScoreText
+        .setFontSize(tinySize)
+        .setPosition(padLeft, stackY);
+
+    stackY += Math.round(24 * hudScale);
+
+    livesText
+        .setFontSize(smallSize)
+        .setPosition(padLeft, stackY);
+
+    boostText
+        .setFontSize(smallSize)
+        .setPosition(
+            width - padRight,
+            padTop + titleSize + Math.round(10 * hudScale)
+        );
+
+    pauseButton.setFontSize(smallSize);
+
+    positionTopControls();
+
+    instructionsText
+        .setFontSize(tinySize)
+        .setPosition(width / 2, padTop);
+
+    instructionsText.setVisible(width >= 560);
+
+    // ======================================
+    // OVERLAYS
+    // ======================================
+
+    pauseShade
+        .setDisplaySize(width, height)
+        .setPosition(0, 0);
+
+    pauseOverlay
+        .setPosition(width / 2, height / 2)
+        .setScale(overlayScale);
+
+    // ======================================
+    // TOUCH CONTROLS
+    // ======================================
+
+    if (jumpButton) {
+
+        const jumpX = width - 44 - Math.round(22 + insets.right);
+        const jumpY = height - 44 - Math.round(22 + insets.bottom);
+
+        jumpButton.setPosition(jumpX, jumpY);
+        jumpButtonLabel.setPosition(jumpX, jumpY);
+    }
+
+    // ======================================
+    // GAME OVER SCREEN (IF VISIBLE)
+    // ======================================
+
+    if (gameOverShade) {
+        gameOverShade
+            .setDisplaySize(width, height)
+            .setPosition(width / 2, height / 2);
+    }
+
+    if (gameOverOverlay) {
+        gameOverOverlay
+            .setPosition(width / 2, height / 2)
+            .setScale(overlayScale);
+    }
+}
+
+function positionTopControls() {
+
+    if (!pauseButton) {
+        return;
+    }
+
+    const insets = getSafeAreaInsets();
+    const padRight = Math.round(18 + 6 * hudScale + insets.right);
+    const padTop = Math.round(10 * hudScale + insets.top);
+
+    pauseButton.setPosition(viewWidth - padRight, padTop);
+
+    if (fullscreenButton && fullscreenButton.visible) {
+        const gap = Math.round(8 * hudScale);
+        fullscreenButton.setPosition(
+            viewWidth - padRight - pauseButton.width - gap,
+            padTop
+        );
+    }
+}
+
+// ==========================================
+// JUMPING
+// ==========================================
+
+// Distance from the sprite's origin to the bottom of its physics body.
+function getPlayerFootOffset() {
+
+    if (!player || !player.body) {
+        return 32;
+    }
+
+    const body = player.body;
+
+    return (
+        (body.offset.y + body.sourceHeight - player.displayOriginY) *
+        player.scaleY
+    );
+}
+
+function getPlayerStandY() {
+    return groundTop - getPlayerFootOffset();
+}
+
+function keepPlayerAboveGround() {
+
+    if (!player || !player.body) {
+        return;
+    }
+
+    const standY = getPlayerStandY();
+
+    // Safety net: never let the player sink into the ground, even after a
+    // resize or a physics step that skipped separation.
+    if (player.y > standY && player.body.velocity.y >= 0) {
+        player.y = standY;
+        player.body.setVelocityY(0);
+    }
+}
+
+function getJumpVelocity() {
+    return -500 * Phaser.Math.Clamp(viewHeight / 500, 0.85, 1.25);
+}
+
+function tryJump() {
+
+    if (gameOver || isPaused || !player || !player.body) {
+        return;
+    }
+
+    const grounded =
+        player.body.blocked.down ||
+        player.body.touching.down ||
+        player.y >= groundTop - 34;
+
+    if (grounded) {
+        player.body.setVelocityY(getJumpVelocity());
+    }
+}
+
+// ==========================================
+// FULLSCREEN
+// ==========================================
+
+function getFullscreenElement() {
+    return document.fullscreenElement ||
+        document.webkitFullscreenElement ||
+        null;
+}
+
+function isFullscreenAvailable() {
+    const element = document.documentElement;
+
+    return Boolean(
+        element.requestFullscreen || element.webkitRequestFullscreen
+    );
+}
+
+function enterFullscreen() {
+
+    const element = document.documentElement;
+
+    if (
+        getFullscreenElement() ||
+        (!element.requestFullscreen && !element.webkitRequestFullscreen)
+    ) {
+        updateFullscreenLabel.call(this);
+        return;
+    }
+
+    try {
+        const request = element.requestFullscreen
+            ? element.requestFullscreen()
+            : element.webkitRequestFullscreen();
+
+        if (request && typeof request.catch === "function") {
+            request.catch(() => {
+                // Some browsers/media queries refuse fullscreen; stay inline.
+                updateFullscreenLabel.call(this);
+            });
+        }
+    } catch (error) {
+        updateFullscreenLabel.call(this);
+    }
+}
+
+function exitFullscreen() {
+
+    const exit = document.exitFullscreen || document.webkitExitFullscreen;
+
+    if (!getFullscreenElement() || !exit) {
+        return;
+    }
+
+    try {
+        const request = exit.call(document);
+
+        if (request && typeof request.catch === "function") {
+            request.catch(() => {});
+        }
+    } catch (error) {
+        // Ignore: the browser will keep the current display mode.
+    }
+}
+
+function toggleFullscreen() {
+
+    if (getFullscreenElement()) {
+        exitFullscreen();
+    } else {
+        enterFullscreen.call(this);
+    }
+
+    updateFullscreenLabel.call(this);
+}
+
+function updateFullscreenLabel() {
+
+    if (!fullscreenButton) {
+        return;
+    }
+
+    fullscreenButton.setText(
+        getFullscreenElement() ? "EXIT" : "FULL"
+    );
+
+    positionTopControls();
 }
 
 // ==========================================
@@ -419,6 +965,8 @@ function update(time, delta) {
     if (gameOver || isPaused) {
         return;
     }
+
+    keepPlayerAboveGround();
 
     // ======================================
     // TEMPORARY SLOWDOWN AFTER LOSING A LIFE
@@ -462,10 +1010,7 @@ function update(time, delta) {
         Phaser.Input.Keyboard.JustDown(cursors.space) ||
         Phaser.Input.Keyboard.JustDown(cursors.up)
     ) {
-
-        if (player.body.blocked.down || player.body.touching.down || player.y >= 390) {
-            player.body.setVelocityY(-500);
-        }
+        tryJump();
     }
 
     // ======================================
@@ -554,9 +1099,9 @@ function update(time, delta) {
     // ======================================
 
     zombie.x = Phaser.Math.Linear(zombie.x, player.x - 120, 0.05);
-    zombie.y = 385;
+    zombie.y = groundTop - 20;
 
-    zombieLabel.setPosition(zombie.x - 25, 340);
+    zombieLabel.setPosition(zombie.x - 25, groundTop - 65);
 }
 
 // ==========================================
@@ -565,7 +1110,9 @@ function update(time, delta) {
 
 function spawnObstacle(scene) {
 
-    const obstacle = scene.add.image(950, 410, "zombie-obstacle");
+    const obstacle = scene.add.image(
+        viewWidth + 60, groundTop + 5, "zombie-obstacle"
+    );
     obstacle.setDisplaySize(90, 70);
     obstacle.setOrigin(0.5, 1);
 
@@ -586,7 +1133,7 @@ function spawnObstacle(scene) {
 function spawnBoost(scene) {
 
     const boost = scene.add.star(
-        950, 300, 5, 12, 24, 0xffd60a
+        viewWidth + 60, groundTop - 105, 5, 12, 24, 0xffd60a
     );
 
     scene.physics.add.existing(boost);
@@ -625,7 +1172,8 @@ function collectBoost(playerObject, boost) {
 
 function getCurrentSpeed() {
 
-    let speed = isBoostActive ? boostedSpeed : normalSpeed;
+    let speed =
+        (isBoostActive ? boostedSpeed : normalSpeed) * speedScale;
 
     // Apply slowdown after losing a life
     if (isLifeSlow) {
@@ -709,7 +1257,7 @@ function hitObstacle(playerObject, obstacle) {
         setWorldSpeed(getCurrentSpeed());
     }
 
-    zombieLabel.setPosition(zombie.x - 25, 340);
+    zombieLabel.setPosition(zombie.x - 25, groundTop - 65);
 }
 
 // ==========================================
@@ -749,8 +1297,9 @@ function endGame() {
     // GAME OVER BACKGROUND
     // ======================================
 
-    this.add.rectangle(
-        450, 250, 900, 500, 0x000000, 0.65
+    gameOverShade = this.add.rectangle(
+        viewWidth / 2, viewHeight / 2,
+        viewWidth, viewHeight, 0x000000, 0.65
     ).setDepth(100);
 
     // ======================================
@@ -758,66 +1307,67 @@ function endGame() {
     // ======================================
 
     const panel = this.add.rectangle(
-        450, 250, 470, 310, 0x263D2B
+        0, 0, 470, 310, 0x263D2B
     );
 
     panel.setStrokeStyle(3, 0x647A43);
-    panel.setDepth(101);
 
     // ======================================
     // GAME TITLE
     // ======================================
 
-    this.add.text(450, 125, "RUN BRO", {
+    const gameTitle = this.add.text(0, -125, "RUN BRO", {
         fontSize: "20px",
         color: "#A8C77A",
         fontStyle: "bold",
-    }).setOrigin(0.5).setDepth(102);
+    }).setOrigin(0.5);
 
     // ======================================
     // GAME OVER HEADING
     // ======================================
 
-    this.add.text(450, 165, "GAME OVER", {
+    const gameOverHeading = this.add.text(0, -85, "GAME OVER", {
         fontSize: "36px",
         color: "#702D3A",
         fontStyle: "bold",
-    }).setOrigin(0.5).setDepth(102);
+    }).setOrigin(0.5);
 
     // ======================================
     // ZOMBIE MESSAGE
     // ======================================
 
-    this.add.text(450, 205, "The zombie finally caught you!", {
-        fontSize: "17px",
-        color: "#FFFFFF",
-    }).setOrigin(0.5).setDepth(102);
+    const zombieMessage = this.add.text(
+        0, -45, "The zombie finally caught you!", {
+            fontSize: "17px",
+            color: "#FFFFFF",
+        }
+    ).setOrigin(0.5);
 
     // ======================================
     // FINAL SCORE
     // ======================================
 
-    this.add.text(450, 250, `FINAL SCORE: ${score}`, {
+    const finalScore = this.add.text(0, 0, `FINAL SCORE: ${score}`, {
         fontSize: "23px",
         color: "#FFFFFF",
         fontStyle: "bold",
-    }).setOrigin(0.5).setDepth(102);
+    }).setOrigin(0.5);
 
     // ======================================
     // BEST SCORE
     // ======================================
 
-    this.add.text(450, 285, `BEST SCORE: ${highScore}`, {
+    const bestScore = this.add.text(0, 35, `BEST SCORE: ${highScore}`, {
         fontSize: "19px",
         color: "#A8C77A",
-    }).setOrigin(0.5).setDepth(102);
+    }).setOrigin(0.5);
 
     // ======================================
     // RESTART BUTTON
     // ======================================
 
     const restartText = this.add.text(
-        450, 350, "PLAY AGAIN", {
+        0, 100, "PLAY AGAIN", {
             fontSize: "23px",
             color: "#FFFFFF",
             backgroundColor: "#647A43",
@@ -827,8 +1377,6 @@ function endGame() {
     );
 
     restartText.setOrigin(0.5);
-
-    restartText.setDepth(103);
 
     restartText.setInteractive({ useHandCursor: true });
 
@@ -845,6 +1393,21 @@ function endGame() {
     restartText.on("pointerdown", () => {
         this.scene.restart();
     });
+
+    gameOverOverlay = this.add.container(
+        viewWidth / 2, viewHeight / 2, [
+            panel,
+            gameTitle,
+            gameOverHeading,
+            zombieMessage,
+            finalScore,
+            bestScore,
+            restartText,
+        ]
+    );
+
+    gameOverOverlay.setDepth(101);
+    gameOverOverlay.setScale(overlayScale);
 }
 
 // ==========================================
@@ -867,9 +1430,11 @@ function togglePause() {
 
         player.anims.pause();
 
+        pauseShade.setVisible(true);
         pauseOverlay.setVisible(true);
 
         pauseButton.setText("RESUME");
+        positionTopControls();
 
     } else {
 
@@ -878,9 +1443,11 @@ function togglePause() {
 
         player.anims.resume();
 
+        pauseShade.setVisible(false);
         pauseOverlay.setVisible(false);
 
         pauseButton.setText("PAUSE");
+        positionTopControls();
     }
 }
   
