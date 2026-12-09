@@ -46,7 +46,6 @@ const config = {
 let player;
 let ground;
 let zombie;
-let zombieLabel;
 let cursors;
 
 let obstacles;
@@ -65,12 +64,20 @@ let pauseShade;
 let backgroundImage;
 let backgroundShade;
 let groundTexture;
+let groundVisual;
+let groundEdge;
+let fogWisps = [];
 
 let titleText;
 let instructionsText;
 let fullscreenButton;
 let jumpButton;
 let jumpButtonLabel;
+let soundButton;
+
+let startShade;
+let startOverlay;
+let countdownText;
 
 let gameOverShade = null;
 let gameOverOverlay = null;
@@ -102,6 +109,14 @@ let highScore = 0;
 
 let gameOver = false;
 let isPaused = false;
+let gameStarted = false;
+let isCountingDown = false;
+let hudVisible = false;
+
+const countdownSteps = ["3", "2", "1", "GO!"];
+const countdownStepTime = 700;
+let countdownIndex = 0;
+let countdownTimer = 0;
 
 let obstacleTimer = 0;
 let boostSpawnTimer = 0;
@@ -116,8 +131,11 @@ const lateGameSpeed = 550;
 const boostedSpeed = 700;
 const boostDuration = 15000;
 
+const zombieEscapeTime = 50000;
+
 let gameTime = 0;
 let zombieBumps = 0;
+let zombieEscapeTimer = 0;
 
 // Life system
 let lives = 3;
@@ -129,6 +147,10 @@ const lifeSlowDuration = 3000;
 const lifeSlowMultiplier = 0.65;
 
 const highScoreKey = "runBroHighScore";
+const soundPreferenceKey = "runBroSoundEnabled";
+
+let soundEnabled = true;
+let audioContext = null;
 
 // ==========================================
 // CREATE THE GAME
@@ -174,6 +196,9 @@ function create() {
     score = 0;
     gameOver = false;
     isPaused = false;
+    gameStarted = false;
+    isCountingDown = false;
+    hudVisible = false;
 
     gameOverShade = null;
     gameOverOverlay = null;
@@ -183,6 +208,7 @@ function create() {
     gameTime = 0;
 
     zombieBumps = 0;
+    zombieEscapeTimer = 0;
     lives = 3;
 
     isBoostActive = false;
@@ -195,6 +221,7 @@ function create() {
 
     // Load saved high score
     highScore = Number(localStorage.getItem(highScoreKey)) || 0;
+    soundEnabled = localStorage.getItem(soundPreferenceKey) !== "off";
 
     // Phones and tablets get bigger touch controls
     isTouchDevice =
@@ -212,14 +239,27 @@ function create() {
         .setDepth(-9);
 
     ground = this.add.rectangle(
-        0, 0, 10, GROUND_HEIGHT, 0x555555
+        0, 0, 10, GROUND_HEIGHT, 0x1b2418
     );
-    ground.setDepth(0);
+    ground.setDepth(0).setVisible(false);
 
     this.physics.add.existing(ground, true);
 
+    ensureGroundTexture(this);
+
+    groundVisual = this.add.image(0, 0, "forest-ground")
+        .setOrigin(0, 0)
+        .setDepth(-2);
+
+    groundEdge = this.add.rectangle(
+        0, 0, 10, 2, 0x9eb77a, 0.38
+    ).setOrigin(0, 0).setDepth(-1.5);
+
     groundTexture = this.add.image(0, 0, "zombie-land")
-        .setDepth(-1);
+        .setDepth(-1)
+        .setAlpha(0.9);
+
+    createFog(this);
 
     // ======================================
     // PLAYER
@@ -229,7 +269,7 @@ function create() {
         150, 384, "player"
     );
 
-    player.setScale(0.1);
+    player.setScale(0.18);
     player.setDepth(10);
 
     // Adjust collision area
@@ -258,9 +298,9 @@ function create() {
     // ======================================
 
     zombie = this.physics.add.sprite(90, 385, "zombie");
-    zombie.setScale(0.52);
+    zombie.setScale(0.62);
     zombie.setOrigin(0.5, 1);
-    zombie.setVisible(true);
+    zombie.setVisible(false);
     zombie.setDepth(8);
     zombie.body.setAllowGravity(false);
     zombie.body.setImmovable(true);
@@ -278,13 +318,6 @@ function create() {
     });
 
     zombie.play("zombie-walk");
-
-    zombieLabel = this.add.text(0, 340, "", {
-        fontSize: "16px",
-        color: "#ffffff",
-    });
-
-    zombieLabel.setVisible(false);
 
     // ======================================
     // GROUPS
@@ -385,6 +418,8 @@ function create() {
         0, 0, "BOOST: READY", {
             fontSize: "18px",
             color: "#ffd60a",
+            backgroundColor: "rgba(11, 17, 23, 0.55)",
+            padding: { x: 9, y: 4 },
         }
     ).setOrigin(1, 0).setShadow(2, 2, "#000000", 4);
 
@@ -428,6 +463,26 @@ function create() {
 
     fullscreenButton.on("pointerdown", () => {
         toggleFullscreen.call(this);
+    });
+
+    // ======================================
+    // SOUND BUTTON
+    // ======================================
+
+    soundButton = this.add.text(
+        0, 0, "♪ ON", {
+            fontSize: "18px",
+            color: "#A8C77A",
+            backgroundColor: "#444444",
+            padding: { x: 10, y: 6 },
+        }
+    ).setOrigin(1, 0);
+
+    soundButton.setInteractive({ useHandCursor: true });
+    soundButton.setDepth(950);
+
+    soundButton.on("pointerdown", () => {
+        toggleSound.call(this);
     });
 
     // ======================================
@@ -530,6 +585,95 @@ function create() {
     }
 
     // ======================================
+    // START SCREEN
+    // ======================================
+
+    startShade = this.add.rectangle(
+        0, 0, 10, 10, 0x0b1117, 0.72
+    ).setOrigin(0, 0).setDepth(900);
+
+    const startPanel = this.add.rectangle(
+        0, 0, 520, 340, 0x263D2B, 0.97
+    );
+
+    startPanel.setStrokeStyle(3, 0x647A43);
+
+    const startTitle = this.add.text(0, -125, "RUN BRO", {
+        fontSize: "48px",
+        color: "#ffffff",
+        fontStyle: "bold",
+    }).setOrigin(0.5).setShadow(2, 2, "#000000", 6);
+
+    const startDescription = this.add.text(
+        0, -68,
+        "Outrun the zombie. Jump the spikes.\nGrab the speed boosts and survive.",
+        {
+            fontSize: "17px",
+            color: "#E8F0DA",
+            align: "center",
+            lineSpacing: 6,
+        }
+    ).setOrigin(0.5);
+
+    const startInstructions = this.add.text(
+        0, -16,
+        isTouchDevice ? "TAP TO JUMP" : "SPACE / ↑ TO JUMP",
+        {
+            fontSize: "15px",
+            color: "#A8C77A",
+            fontStyle: "bold",
+        }
+    ).setOrigin(0.5);
+
+    const startBestText = this.add.text(
+        0, 14, `Best: ${highScore}`, {
+            fontSize: "15px",
+            color: "#ffff00",
+        }
+    ).setOrigin(0.5);
+
+    const playText = this.add.text(
+        0, 80, "PLAY", {
+            fontSize: "26px",
+            color: "#ffffff",
+            backgroundColor: "#647A43",
+            padding: { x: 30, y: 12 },
+            fontStyle: "bold",
+        }
+    ).setOrigin(0.5);
+
+    playText.setInteractive({ useHandCursor: true });
+
+    playText.on("pointerover", () => playText.setAlpha(0.8));
+    playText.on("pointerout", () => playText.setAlpha(1));
+    playText.on("pointerdown", () => {
+        startGame.call(this);
+    });
+
+    startOverlay = this.add.container(0, 0, [
+        startPanel,
+        startTitle,
+        startDescription,
+        startInstructions,
+        startBestText,
+        playText,
+    ]);
+
+    startOverlay.setDepth(901);
+
+    // ======================================
+    // COUNTDOWN
+    // ======================================
+
+    countdownText = this.add.text(0, 0, "", {
+        fontSize: "96px",
+        color: "#A8C77A",
+        fontStyle: "bold",
+    }).setOrigin(0.5).setDepth(902).setShadow(3, 3, "#000000", 8);
+
+    countdownText.setVisible(false);
+
+    // ======================================
     // RESPONSIVE LAYOUT + FULLSCREEN EVENTS
     // ======================================
 
@@ -553,6 +697,118 @@ function create() {
 
     applyLayout.call(this, this.scale.width, this.scale.height);
     updateFullscreenLabel.call(this);
+    updateSoundButton.call(this);
+    setHudVisible.call(this, false);
+}
+
+// ==========================================
+// ENVIRONMENT TEXTURES
+// Generated in code so the game keeps using
+// its existing asset files.
+// ==========================================
+
+function ensureGroundTexture(scene) {
+
+    if (scene.textures.exists("forest-ground")) {
+        return;
+    }
+
+    const canvas = document.createElement("canvas");
+    canvas.width = 32;
+    canvas.height = 128;
+
+    const context = canvas.getContext("2d");
+    const gradient = context.createLinearGradient(0, 0, 0, 128);
+
+    gradient.addColorStop(0, "#34402a");
+    gradient.addColorStop(0.35, "#232d1d");
+    gradient.addColorStop(1, "#0d120b");
+
+    context.fillStyle = gradient;
+    context.fillRect(0, 0, 32, 128);
+
+    // Faint strata so the ground keeps a pixel-art feel when stretched.
+    context.fillStyle = "rgba(255, 255, 255, 0.035)";
+
+    for (let y = 12; y < 128; y += 22) {
+        context.fillRect(0, y, 32, 1);
+    }
+
+    scene.textures.addCanvas("forest-ground", canvas);
+}
+
+function ensureFogTexture(scene) {
+
+    if (scene.textures.exists("forest-fog")) {
+        return;
+    }
+
+    const size = 256;
+    const canvas = document.createElement("canvas");
+    canvas.width = size;
+    canvas.height = size;
+
+    const context = canvas.getContext("2d");
+    const gradient = context.createRadialGradient(
+        size / 2, size / 2, 0,
+        size / 2, size / 2, size / 2
+    );
+
+    gradient.addColorStop(0, "rgba(210, 228, 210, 0.55)");
+    gradient.addColorStop(0.45, "rgba(190, 210, 190, 0.22)");
+    gradient.addColorStop(1, "rgba(190, 210, 190, 0)");
+
+    context.fillStyle = gradient;
+    context.fillRect(0, 0, size, size);
+
+    scene.textures.addCanvas("forest-fog", canvas);
+}
+
+function createFog(scene) {
+
+    ensureFogTexture(scene);
+
+    fogWisps = [];
+
+    for (let index = 0; index < 5; index++) {
+
+        const wisp = scene.add.image(0, 0, "forest-fog")
+            .setDepth(-7)
+            .setTint(0xaec4a8)
+            .setAlpha(0.05 + Math.random() * 0.045);
+
+        // Normalised position keeps the fog responsive to resizes.
+        wisp.fogX = Math.random();
+        wisp.fogY = 0.3 + Math.random() * 0.36;
+        wisp.fogScale = 0.42 + Math.random() * 0.22;
+        wisp.fogSpeed = 10 + Math.random() * 10;
+        wisp.fogPhase = Math.random() * Math.PI * 2;
+        wisp.fogBaseY = 0;
+
+        fogWisps.push(wisp);
+    }
+}
+
+function updateFog(time, delta) {
+
+    const seconds = delta / 1000;
+
+    fogWisps.forEach((wisp) => {
+
+        wisp.fogX += (wisp.fogSpeed * seconds) / Math.max(viewWidth, 1);
+
+        if (wisp.fogX > 1.15) {
+            wisp.fogX = -0.15;
+        }
+
+        wisp.x =
+            wisp.fogX * viewWidth +
+            Math.sin(time * 0.00018 + wisp.fogPhase) * 18;
+
+        wisp.y =
+            wisp.fogBaseY +
+            Math.sin(time * 0.00034 + wisp.fogPhase) * 10;
+    });
 }
 
 // ==========================================
@@ -653,9 +909,29 @@ function applyLayout(width, height) {
     ground.setPosition(width / 2, groundTop + GROUND_HEIGHT / 2);
     ground.body.updateFromGameObject();
 
+    groundVisual
+        .setDisplaySize(width, GROUND_HEIGHT)
+        .setPosition(0, groundTop);
+
+    groundEdge
+        .setSize(width, 2)
+        .setPosition(0, groundTop);
+
     groundTexture
         .setDisplaySize(width, 110)
         .setPosition(width / 2, groundTop + 20);
+
+    fogWisps.forEach((wisp) => {
+
+        const fogWidth = width * wisp.fogScale;
+        const fogHeight = fogWidth * 0.42;
+
+        wisp.fogBaseY = groundTop * wisp.fogY;
+
+        wisp
+            .setDisplaySize(fogWidth, fogHeight)
+            .setPosition(wisp.fogX * width, wisp.fogBaseY);
+    });
 
     // ======================================
     // KEEP EVERYTHING ON THE GROUND
@@ -677,7 +953,7 @@ function applyLayout(width, height) {
     }
 
     if (zombie) {
-        zombie.y = groundTop - 20;
+        zombie.y = groundTop;
     }
 
     if (obstacles) {
@@ -706,7 +982,8 @@ function applyLayout(width, height) {
 
     titleText
         .setFontSize(titleSize)
-        .setPosition(padLeft, padTop);
+        .setPosition(padLeft, padTop)
+        .setVisible(hudVisible && width >= 400);
 
     let stackY = padTop + titleSize + Math.round(8 * hudScale);
 
@@ -726,14 +1003,27 @@ function applyLayout(width, height) {
         .setFontSize(smallSize)
         .setPosition(padLeft, stackY);
 
-    boostText
-        .setFontSize(smallSize)
-        .setPosition(
-            width - padRight,
-            padTop + titleSize + Math.round(10 * hudScale)
-        );
+    if (width < 400) {
+
+        // Keep the narrower HUD stacked on the left so nothing collides.
+        boostText
+            .setOrigin(0, 0)
+            .setFontSize(smallSize)
+            .setPosition(padLeft, stackY + smallSize + 6);
+
+    } else {
+
+        boostText
+            .setOrigin(1, 0)
+            .setFontSize(smallSize)
+            .setPosition(
+                width - padRight,
+                padTop + titleSize + Math.round(10 * hudScale)
+            );
+    }
 
     pauseButton.setFontSize(smallSize);
+    soundButton.setFontSize(tinySize);
 
     positionTopControls();
 
@@ -741,7 +1031,7 @@ function applyLayout(width, height) {
         .setFontSize(tinySize)
         .setPosition(width / 2, padTop);
 
-    instructionsText.setVisible(width >= 560);
+    instructionsText.setVisible(hudVisible && width >= 560);
 
     // ======================================
     // OVERLAYS
@@ -754,6 +1044,32 @@ function applyLayout(width, height) {
     pauseOverlay
         .setPosition(width / 2, height / 2)
         .setScale(overlayScale);
+
+    // ======================================
+    // START SCREEN + COUNTDOWN
+    // ======================================
+
+    startShade
+        .setDisplaySize(width, height)
+        .setPosition(0, 0);
+
+    const startScale = Phaser.Math.Clamp(
+        Math.min(width * 0.92 / 520, height * 0.9 / 340, 1.1),
+        0.55,
+        1.1
+    );
+
+    startOverlay
+        .setPosition(width / 2, height / 2)
+        .setScale(startScale);
+
+    countdownText
+        .setFontSize(
+            Math.round(
+                Phaser.Math.Clamp(Math.min(width, height) * 0.24, 56, 140)
+            )
+        )
+        .setPosition(width / 2, height * 0.38);
 
     // ======================================
     // TOUCH CONTROLS
@@ -794,15 +1110,22 @@ function positionTopControls() {
     const insets = getSafeAreaInsets();
     const padRight = Math.round(18 + 6 * hudScale + insets.right);
     const padTop = Math.round(10 * hudScale + insets.top);
+    const gap = Math.round(8 * hudScale);
 
-    pauseButton.setPosition(viewWidth - padRight, padTop);
+    let x = viewWidth - padRight;
+
+    if (pauseButton.visible) {
+        pauseButton.setPosition(x, padTop);
+        x -= pauseButton.width + gap;
+    }
 
     if (fullscreenButton && fullscreenButton.visible) {
-        const gap = Math.round(8 * hudScale);
-        fullscreenButton.setPosition(
-            viewWidth - padRight - pauseButton.width - gap,
-            padTop
-        );
+        fullscreenButton.setPosition(x, padTop);
+        x -= fullscreenButton.width + gap;
+    }
+
+    if (soundButton && soundButton.visible) {
+        soundButton.setPosition(x, padTop);
     }
 }
 
@@ -851,7 +1174,14 @@ function getJumpVelocity() {
 
 function tryJump() {
 
-    if (gameOver || isPaused || !player || !player.body) {
+    if (
+        gameOver ||
+        isPaused ||
+        !gameStarted ||
+        isCountingDown ||
+        !player ||
+        !player.body
+    ) {
         return;
     }
 
@@ -862,6 +1192,7 @@ function tryJump() {
 
     if (grounded) {
         player.body.setVelocityY(getJumpVelocity());
+        playSound("jump");
     }
 }
 
@@ -955,6 +1286,240 @@ function updateFullscreenLabel() {
 }
 
 // ==========================================
+// SOUND EFFECTS
+// Small synthesized blips: no audio files needed
+// ==========================================
+
+function getAudioContext() {
+
+    if (!audioContext) {
+
+        const AudioContextClass =
+            window.AudioContext || window.webkitAudioContext;
+
+        if (!AudioContextClass) {
+            return null;
+        }
+
+        try {
+            audioContext = new AudioContextClass();
+        } catch (error) {
+            return null;
+        }
+    }
+
+    if (audioContext.state === "suspended") {
+        audioContext.resume().catch(() => {});
+    }
+
+    return audioContext;
+}
+
+function playTone(context, frequency, delay, duration, type, volume, endFrequency) {
+
+    const oscillator = context.createOscillator();
+    const gain = context.createGain();
+    const start = context.currentTime + delay;
+
+    oscillator.type = type;
+    oscillator.frequency.setValueAtTime(frequency, start);
+
+    if (endFrequency) {
+        oscillator.frequency.exponentialRampToValueAtTime(
+            Math.max(40, endFrequency),
+            start + duration
+        );
+    }
+
+    gain.gain.setValueAtTime(0.0001, start);
+    gain.gain.exponentialRampToValueAtTime(volume, start + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
+
+    oscillator.connect(gain);
+    gain.connect(context.destination);
+    oscillator.start(start);
+    oscillator.stop(start + duration + 0.02);
+}
+
+function playSound(name) {
+
+    if (!soundEnabled) {
+        return;
+    }
+
+    const context = getAudioContext();
+
+    if (!context) {
+        return;
+    }
+
+    try {
+
+        if (name === "jump") {
+
+            playTone(context, 420, 0, 0.12, "square", 0.06, 720);
+
+        } else if (name === "boost") {
+
+            playTone(context, 523, 0, 0.1, "triangle", 0.09);
+            playTone(context, 659, 0.09, 0.1, "triangle", 0.09);
+            playTone(context, 784, 0.18, 0.16, "triangle", 0.09);
+
+        } else if (name === "hit") {
+
+            playTone(context, 180, 0, 0.22, "sawtooth", 0.12, 70);
+
+        } else if (name === "gameover") {
+
+            playTone(context, 330, 0, 0.18, "square", 0.08);
+            playTone(context, 262, 0.18, 0.18, "square", 0.08);
+            playTone(context, 196, 0.36, 0.4, "square", 0.08);
+        }
+
+    } catch (error) {
+        // Audio is a nice-to-have; never let it break the game.
+    }
+}
+
+function toggleSound() {
+
+    soundEnabled = !soundEnabled;
+
+    localStorage.setItem(
+        soundPreferenceKey,
+        soundEnabled ? "on" : "off"
+    );
+
+    updateSoundButton.call(this);
+
+    if (soundEnabled) {
+        playSound("boost");
+    }
+}
+
+function updateSoundButton() {
+
+    if (!soundButton) {
+        return;
+    }
+
+    soundButton.setText(soundEnabled ? "♪ ON" : "♪ OFF");
+    soundButton.setColor(soundEnabled ? "#A8C77A" : "#BBBBBB");
+}
+
+// ==========================================
+// HUD VISIBILITY
+// ==========================================
+
+function setHudVisible(visible) {
+
+    hudVisible = visible;
+
+    [
+        scoreText,
+        highScoreText,
+        livesText,
+        boostText,
+        pauseButton,
+    ].forEach((object) => object.setVisible(visible));
+
+    titleText.setVisible(visible && viewWidth >= 400);
+
+    if (fullscreenButton) {
+        fullscreenButton.setVisible(visible && isFullscreenAvailable());
+    }
+
+    // Keep the sound control on the start screen, but hide it on game over.
+    if (soundButton) {
+        soundButton.setVisible(visible || !gameStarted);
+    }
+
+    instructionsText.setVisible(visible && viewWidth >= 560);
+
+    positionTopControls();
+}
+
+// ==========================================
+// START SCREEN + COUNTDOWN
+// ==========================================
+
+function startGame() {
+
+    if (gameStarted) {
+        return;
+    }
+
+    gameStarted = true;
+
+    // Unlock audio while we still have the player's tap/click gesture.
+    getAudioContext();
+
+    startShade.setVisible(false);
+    startOverlay.setVisible(false);
+
+    setHudVisible.call(this, true);
+    beginCountdown.call(this);
+}
+
+function beginCountdown() {
+
+    isCountingDown = true;
+    countdownIndex = 0;
+    countdownTimer = countdownStepTime;
+
+    showCountdownStep.call(this);
+}
+
+function showCountdownStep() {
+
+    const isGo = countdownIndex === countdownSteps.length - 1;
+
+    countdownText
+        .setText(countdownSteps[countdownIndex])
+        .setColor(isGo ? "#FFFFFF" : "#A8C77A")
+        .setVisible(true)
+        .setAlpha(1)
+        .setScale(1.4);
+
+    this.tweens.killTweensOf(countdownText);
+
+    this.tweens.add({
+        targets: countdownText,
+        scale: 1,
+        duration: 220,
+        ease: "Back.easeOut",
+    });
+}
+
+function updateCountdown(delta) {
+
+    countdownTimer -= delta;
+
+    if (countdownTimer > 0) {
+        return;
+    }
+
+    countdownIndex++;
+
+    if (countdownIndex >= countdownSteps.length) {
+        finishCountdown.call(this);
+        return;
+    }
+
+    countdownTimer = countdownStepTime;
+
+    showCountdownStep.call(this);
+}
+
+function finishCountdown() {
+
+    isCountingDown = false;
+    countdownTimer = 0;
+
+    countdownText.setVisible(false);
+}
+
+// ==========================================
 // UPDATE FUNCTION
 // Runs repeatedly while the game is playing
 // ==========================================
@@ -962,11 +1527,19 @@ function updateFullscreenLabel() {
 function update(time, delta) {
 
     // Stop game logic when paused or game over
-    if (gameOver || isPaused) {
+    if (gameOver || isPaused || !gameStarted) {
+        return;
+    }
+
+    // Wait for the 3, 2, 1, GO! countdown before gameplay starts
+    if (isCountingDown) {
+        updateCountdown.call(this, delta);
         return;
     }
 
     keepPlayerAboveGround();
+
+    updateFog(time, delta);
 
     // ======================================
     // TEMPORARY SLOWDOWN AFTER LOSING A LIFE
@@ -1051,7 +1624,7 @@ function update(time, delta) {
         boostTimer -= delta;
 
         boostText.setText(
-            `BOOST: ${(boostTimer / 1000).toFixed(1)}s`
+            `BOOST ACTIVE: ${(boostTimer / 1000).toFixed(1)}s`
         );
 
         if (boostTimer <= 0) {
@@ -1063,7 +1636,7 @@ function update(time, delta) {
 
             player.clearTint();
 
-            boostText.setText("BOOST: READY");
+            showBoostReady();
         }
     }
 
@@ -1095,13 +1668,17 @@ function update(time, delta) {
     });
 
     // ======================================
-    // KEEP ZOMBIE CHASING BEHIND PLAYER
+    // ZOMBIE ESCAPE TIMER
     // ======================================
 
-    zombie.x = Phaser.Math.Linear(zombie.x, player.x - 120, 0.05);
-    zombie.y = groundTop - 20;
+    if (zombie.visible) {
 
-    zombieLabel.setPosition(zombie.x - 25, groundTop - 65);
+        zombieEscapeTimer -= delta;
+
+        if (zombieEscapeTimer <= 0) {
+            hideZombie();
+        }
+    }
 }
 
 // ==========================================
@@ -1154,6 +1731,8 @@ function collectBoost(playerObject, boost) {
 
     boost.destroy();
 
+    playSound("boost");
+
     isBoostActive = true;
     boostTimer = boostDuration;
 
@@ -1161,9 +1740,27 @@ function collectBoost(playerObject, boost) {
 
     player.setTint(0x00d4ff);
 
-    boostText.setText(
-        `BOOST: ${(boostDuration / 1000).toFixed(1)}s`
-    );
+    boostText
+        .setColor("#00e5ff")
+        .setBackgroundColor("rgba(0, 70, 85, 0.7)")
+        .setText(`BOOST ACTIVE: ${(boostDuration / 1000).toFixed(1)}s`);
+
+    this.tweens.killTweensOf(boostText);
+
+    this.tweens.add({
+        targets: boostText,
+        scale: { from: 1.14, to: 1 },
+        duration: 240,
+        ease: "Back.easeOut",
+    });
+}
+
+function showBoostReady() {
+
+    boostText
+        .setColor("#ffd60a")
+        .setBackgroundColor("rgba(11, 17, 23, 0.55)")
+        .setText("BOOST: READY");
 }
 
 // ==========================================
@@ -1211,26 +1808,16 @@ function hitObstacle(playerObject, obstacle) {
 
     obstacle.destroy();
 
+    playSound("hit");
+
     zombieBumps++;
+    showZombie();
 
-    // Show zombie after the first mistake
-    zombie.setVisible(true);
-    zombieLabel.setVisible(true);
-
-    if (zombieBumps === 1) {
-
-        zombie.x = 20;
-
-    } else if (zombieBumps === 2) {
-
-        zombie.x = 80;
-
-    } else if (zombieBumps >= 3) {
+    if (zombieBumps >= 3) {
 
         // If the player is on the last heart, the zombie catches them
         if (lives <= 1) {
             zombie.x = player.x - 30;
-            zombie.y = player.y + 10;
             endGame.call(this);
             return;
         }
@@ -1247,17 +1834,28 @@ function hitObstacle(playerObject, obstacle) {
         // Reset collision counter for the next life
         zombieBumps = 0;
 
-        // Move zombie back
-        zombie.x = 20;
-
         // Slow the world after losing a life
         isLifeSlow = true;
         lifeSlowTimer = lifeSlowDuration;
 
         setWorldSpeed(getCurrentSpeed());
     }
+}
 
-    zombieLabel.setPosition(zombie.x - 25, groundTop - 65);
+// ==========================================
+// ZOMBIE VISIBILITY
+// ==========================================
+
+function showZombie() {
+    zombie.x = Math.max(60, player.x - 150);
+    zombie.setVisible(true);
+    zombieEscapeTimer = zombieEscapeTime;
+}
+
+function hideZombie() {
+    zombie.setVisible(false);
+    zombieBumps = 0;
+    zombieEscapeTimer = 0;
 }
 
 // ==========================================
@@ -1267,6 +1865,10 @@ function hitObstacle(playerObject, obstacle) {
 function endGame() {
 
     gameOver = true;
+
+    playSound("gameover");
+
+    setHudVisible.call(this, false);
 
     // Save a new high score
     if (score > highScore) {
@@ -1416,8 +2018,8 @@ function endGame() {
 
 function togglePause() {
 
-    // Don't allow pausing after game over
-    if (gameOver) {
+    // Don't allow pausing after game over or before the game starts
+    if (gameOver || !gameStarted) {
         return;
     }
 
