@@ -2,9 +2,7 @@
 import Phaser from "phaser";
 import "./style.css";
 
-// ==========================================
-// GAME SETTINGS
-// ==========================================
+// game settings
 
 const config = {
     type: Phaser.AUTO,
@@ -22,13 +20,13 @@ const config = {
     },
 
     scale: {
-        // Fill the whole screen and let the layout adapt on resize
+        // fill the whole screen and let the layout adapt on resize
         mode: Phaser.Scale.RESIZE,
         autoCenter: Phaser.Scale.CENTER_BOTH,
     },
 
     input: {
-        // Allow tapping with several fingers on phones
+        // allow tapping with several fingers on phones
         activePointers: 3,
     },
 
@@ -39,9 +37,7 @@ const config = {
     },
 };
 
-// ==========================================
-// GAME OBJECTS
-// ==========================================
+// game objects
 
 let player;
 let ground;
@@ -63,10 +59,11 @@ let pauseShade;
 
 let backgroundImage;
 let backgroundShade;
-let groundTexture;
+let midgroundVisual;
 let groundVisual;
 let groundEdge;
 let fogWisps = [];
+let scrollX = 0;
 
 let titleText;
 let instructionsText;
@@ -82,9 +79,7 @@ let countdownText;
 let gameOverShade = null;
 let gameOverOverlay = null;
 
-// ==========================================
-// RESPONSIVE LAYOUT
-// ==========================================
+// responsive layout
 
 const GROUND_HEIGHT = 70;
 const GROUND_BOTTOM_MARGIN = 25;
@@ -100,12 +95,13 @@ let overlayScale = 1;
 let isTouchDevice = false;
 let hasTriedAutoFullscreen = false;
 
-// ==========================================
-// GAME VALUES
-// ==========================================
+// game values
 
 let score = 0;
 let highScore = 0;
+let runStartHighScore = 0;
+let newHighScoreShown = false;
+let newHighScoreText = null;
 
 let gameOver = false;
 let isPaused = false;
@@ -120,14 +116,19 @@ let countdownTimer = 0;
 
 let obstacleTimer = 0;
 let boostSpawnTimer = 0;
+let nextObstacleDelay = 1500;
 
 let isBoostActive = false;
 let boostTimer = 0;
 
 const startingSpeed = 450;
 let normalSpeed = startingSpeed;
+const maxNormalSpeed = 650;
+const speedRampInterval = 4000;
+const speedRampAmount = 18;
+const minObstacleDelay = 900;
+const maxObstacleDelay = 1500;
 
-const lateGameSpeed = 550;
 const boostedSpeed = 700;
 const boostDuration = 15000;
 
@@ -137,7 +138,7 @@ let gameTime = 0;
 let zombieBumps = 0;
 let zombieEscapeTimer = 0;
 
-// Life system
+// life system
 let lives = 3;
 
 let lifeSlowTimer = 0;
@@ -151,21 +152,20 @@ const soundPreferenceKey = "runBroSoundEnabled";
 
 let soundEnabled = true;
 let audioContext = null;
+let musicTimer = null;
+let musicMaster = null;
+let musicStep = 0;
 
-// ==========================================
-// CREATE THE GAME
-// ==========================================
+// create the game
 
 const game = new Phaser.Game(config);
 
-// Handy while developing: inspect the running game from the browser console
+// handy while developing: inspect the running game from the browser console
 if (import.meta.env.DEV) {
     window.__RUN_BRO__ = game;
 }
 
-// ==========================================
-// LOAD GAME ASSETS
-// ==========================================
+// load game assets
 
 function preload() {
     this.load.spritesheet("player", "/assets/player-run.png", {
@@ -182,17 +182,16 @@ function preload() {
 
     this.load.image("forest-background", "/assets/forest-background.png");
     this.load.image("zombie-obstacle", "/assets/spikes.png");
-    this.load.image("zombie-land", "/assets/zombie-land.png");
+    this.load.image("fallen-log", "/assets/fallen-log.png");
+    this.load.image("skull-pile", "/assets/skull-pile.png");
 }
 
-// ==========================================
-// CREATE FUNCTION
-// Runs once when the game starts
-// ==========================================
+// create function
+// runs once when the game starts
 
 function create() {
 
-    // Reset game values
+    // reset game values
     score = 0;
     gameOver = false;
     isPaused = false;
@@ -205,7 +204,9 @@ function create() {
 
     obstacleTimer = 0;
     boostSpawnTimer = 0;
+    nextObstacleDelay = maxObstacleDelay;
     gameTime = 0;
+    scrollX = 0;
 
     zombieBumps = 0;
     zombieEscapeTimer = 0;
@@ -218,25 +219,33 @@ function create() {
     lifeSlowTimer = 0;
 
     normalSpeed = startingSpeed;
+    newHighScoreShown = false;
 
-    // Load saved high score
+    // load saved high score
     highScore = Number(localStorage.getItem(highScoreKey)) || 0;
+    runStartHighScore = highScore;
     soundEnabled = localStorage.getItem(soundPreferenceKey) !== "off";
 
-    // Phones and tablets get bigger touch controls
+    // phones and tablets get bigger touch controls
     isTouchDevice =
         window.matchMedia("(pointer: coarse)").matches ||
         navigator.maxTouchPoints > 0;
 
-    // ======================================
-    // BACKGROUND
-    // ======================================
+    // background
 
-    backgroundImage = this.add.image(0, 0, "forest-background")
+    backgroundImage = this.add.tileSprite(0, 0, 10, 10, "forest-background")
+        .setOrigin(0, 0)
         .setDepth(-10);
 
     backgroundShade = this.add.rectangle(0, 0, 10, 10, 0x000000, 0.18)
         .setDepth(-9);
+
+    ensureMidgroundTexture(this);
+
+    midgroundVisual = this.add.tileSprite(0, 0, 10, 160, "forest-midground")
+        .setOrigin(0, 1)
+        .setDepth(-8)
+        .setAlpha(0.55);
 
     ground = this.add.rectangle(
         0, 0, 10, GROUND_HEIGHT, 0x1b2418
@@ -247,7 +256,7 @@ function create() {
 
     ensureGroundTexture(this);
 
-    groundVisual = this.add.image(0, 0, "forest-ground")
+    groundVisual = this.add.tileSprite(0, 0, 10, GROUND_HEIGHT, "forest-ground")
         .setOrigin(0, 0)
         .setDepth(-2);
 
@@ -255,15 +264,9 @@ function create() {
         0, 0, 10, 2, 0x9eb77a, 0.38
     ).setOrigin(0, 0).setDepth(-1.5);
 
-    groundTexture = this.add.image(0, 0, "zombie-land")
-        .setDepth(-1)
-        .setAlpha(0.9);
-
     createFog(this);
 
-    // ======================================
-    // PLAYER
-    // ======================================
+    // player
 
     player = this.physics.add.sprite(
         150, 384, "player"
@@ -272,13 +275,13 @@ function create() {
     player.setScale(0.18);
     player.setDepth(10);
 
-    // Adjust collision area
+    // adjust collision area
     player.body.setSize(360, 600);
     player.body.setOffset(90, 80);
 
     player.setCollideWorldBounds(true);
 
-    // Running animation
+    // running animation
     this.anims.create({
         key: "run",
         frames: this.anims.generateFrameNumbers("player", {
@@ -293,19 +296,17 @@ function create() {
 
     this.physics.add.collider(player, ground);
 
-    // ======================================
-    // ZOMBIE
-    // ======================================
-
+    // zombie
     zombie = this.physics.add.sprite(90, 385, "zombie");
-    zombie.setScale(0.62);
+    zombie.setScale(0.99);
     zombie.setOrigin(0.5, 1);
     zombie.setVisible(false);
     zombie.setDepth(8);
     zombie.body.setAllowGravity(false);
     zombie.body.setImmovable(true);
-    zombie.body.setSize(130, 180);
-    zombie.body.setOffset(20, 10);
+    // body is set relative to the frame so scaling keeps it aligned.
+    zombie.body.setSize(100, 168);
+    zombie.body.setOffset(35, 12);
 
     this.anims.create({
         key: "zombie-walk",
@@ -319,14 +320,12 @@ function create() {
 
     zombie.play("zombie-walk");
 
-    // ======================================
-    // GROUPS
-    // ======================================
+    // groups
 
     obstacles = this.physics.add.group();
     boosts = this.physics.add.group();
 
-    // Detect collisions
+    // detect collisions
     this.physics.add.overlap(
         player, obstacles, hitObstacle, null, this
     );
@@ -335,22 +334,18 @@ function create() {
         player, boosts, collectBoost, null, this
     );
 
-    // ======================================
-    // KEYBOARD CONTROLS
-    // ======================================
+    // keyboard controls
 
     cursors = this.input.keyboard.createCursorKeys();
 
-    // ======================================
-    // MOBILE CONTROLS
-    // ======================================
+    // mobile controls
 
-    // Multi-touch support (jump with one finger, tap pause with another)
+    // multi-touch support (jump with one finger, tap pause with another)
     this.input.addPointer(2);
 
     this.input.on("pointerdown", (pointer, currentlyOver) => {
 
-        // First tap on a phone enters fullscreen (a tap counts as a gesture)
+        // first tap on a phone enters fullscreen (a tap counts as a gesture)
         if (
             isTouchDevice &&
             !hasTriedAutoFullscreen &&
@@ -360,7 +355,7 @@ function create() {
             enterFullscreen.call(this);
         }
 
-        // Taps on buttons are handled by the buttons themselves
+        // taps on buttons are handled by the buttons themselves
         if (currentlyOver && currentlyOver.length > 0) {
             return;
         }
@@ -368,9 +363,7 @@ function create() {
         tryJump();
     });
 
-    // ======================================
-    // GAME TITLE
-    // ======================================
+    // game title
 
     titleText = this.add.text(0, 0, "RUN BRO", {
         fontSize: "38px",
@@ -378,18 +371,14 @@ function create() {
         fontStyle: "bold",
     }).setShadow(2, 2, "#000000", 4);
 
-    // ======================================
-    // SCORE
-    // ======================================
+    // score
 
     scoreText = this.add.text(0, 0, "Score: 0", {
         fontSize: "18px",
         color: "#ffffff",
     }).setShadow(2, 2, "#000000", 4);
 
-    // ======================================
-    // HIGH SCORE
-    // ======================================
+    // high score
 
     highScoreText = this.add.text(
         0, 0, `Best: ${highScore}`, {
@@ -398,9 +387,7 @@ function create() {
         }
     ).setShadow(2, 2, "#000000", 4);
 
-    // ======================================
-    // LIVES DISPLAY
-    // ======================================
+    // lives display
 
     livesText = this.add.text(
         0, 0, "LIVES: ♥ ♥ ♥", {
@@ -410,9 +397,17 @@ function create() {
         }
     ).setShadow(2, 2, "#000000", 4);
 
-    // ======================================
-    // BOOST STATUS
-    // ======================================
+    // new high score notification
+
+    newHighScoreText = this.add.text(0, 0, "NEW HIGH SCORE!", {
+        fontSize: "22px",
+        color: "#ffe066",
+        fontStyle: "bold",
+        backgroundColor: "rgba(11, 17, 23, 0.55)",
+        padding: { x: 10, y: 6 },
+    }).setOrigin(0.5, 0).setDepth(60).setShadow(2, 2, "#000000", 6).setVisible(false);
+
+    // boost status
 
     boostText = this.add.text(
         0, 0, "BOOST: READY", {
@@ -423,9 +418,7 @@ function create() {
         }
     ).setOrigin(1, 0).setShadow(2, 2, "#000000", 4);
 
-    // ======================================
-    // PAUSE BUTTON
-    // ======================================
+    // pause button
 
     pauseButton = this.add.text(
         0, 0, "PAUSE", {
@@ -439,9 +432,7 @@ function create() {
     pauseButton.setInteractive({ useHandCursor: true });
     pauseButton.setDepth(10);
 
-    // ======================================
-    // FULLSCREEN BUTTON
-    // ======================================
+    // fullscreen button
 
     fullscreenButton = this.add.text(
         0, 0, "FULL", {
@@ -455,8 +446,8 @@ function create() {
     fullscreenButton.setInteractive({ useHandCursor: true });
     fullscreenButton.setDepth(10);
 
-    // iOS Safari can't fullscreen a canvas, so hide the button there.
-    // Adding the game to the home screen still launches it fullscreen.
+    // ios safari can't fullscreen a canvas, so hide the button there.
+    // adding the game to the home screen still launches it fullscreen.
     if (!isFullscreenAvailable()) {
         fullscreenButton.setVisible(false);
     }
@@ -465,9 +456,7 @@ function create() {
         toggleFullscreen.call(this);
     });
 
-    // ======================================
-    // SOUND BUTTON
-    // ======================================
+    // sound button
 
     soundButton = this.add.text(
         0, 0, "♪ ON", {
@@ -485,9 +474,7 @@ function create() {
         toggleSound.call(this);
     });
 
-    // ======================================
-    // PAUSE SCREEN
-    // ======================================
+    // pause screen
 
     pauseShade = this.add.rectangle(0, 0, 10, 10, 0x000000, 0.55)
         .setOrigin(0, 0)
@@ -526,24 +513,22 @@ function create() {
     pauseOverlay.setDepth(999);
     pauseOverlay.setVisible(false);
 
-    // Pause button interaction
+    // pause button interaction
     pauseButton.on("pointerdown", () => {
         togglePause.call(this);
     });
 
-    // Resume button interaction
+    // resume button interaction
     resumeText.on("pointerdown", () => {
         togglePause.call(this);
     });
 
-    // ESC keyboard shortcut
+    // esc keyboard shortcut
     this.input.keyboard.on("keydown-ESC", () => {
         togglePause.call(this);
     });
 
-    // ======================================
-    // INSTRUCTIONS
-    // ======================================
+    // instructions
 
     instructionsText = this.add.text(
         0, 0,
@@ -554,9 +539,7 @@ function create() {
         }
     ).setOrigin(0.5, 0).setShadow(2, 2, "#000000", 4);
 
-    // ======================================
-    // ON-SCREEN JUMP BUTTON (TOUCH)
-    // ======================================
+    // on-screen jump button (touch)
 
     if (isTouchDevice) {
 
@@ -584,9 +567,7 @@ function create() {
         jumpButton.on("pointerout", releaseJumpButton);
     }
 
-    // ======================================
-    // START SCREEN
-    // ======================================
+    // start screen
 
     startShade = this.add.rectangle(
         0, 0, 10, 10, 0x0b1117, 0.72
@@ -661,9 +642,7 @@ function create() {
 
     startOverlay.setDepth(901);
 
-    // ======================================
-    // COUNTDOWN
-    // ======================================
+    // countdown
 
     countdownText = this.add.text(0, 0, "", {
         fontSize: "96px",
@@ -673,9 +652,7 @@ function create() {
 
     countdownText.setVisible(false);
 
-    // ======================================
-    // RESPONSIVE LAYOUT + FULLSCREEN EVENTS
-    // ======================================
+    // responsive layout + fullscreen events
 
     const onResize = (gameSize) => {
         applyLayout.call(this, gameSize.width, gameSize.height);
@@ -701,11 +678,9 @@ function create() {
     setHudVisible.call(this, false);
 }
 
-// ==========================================
-// ENVIRONMENT TEXTURES
-// Generated in code so the game keeps using
+// environment textures
+// generated in code so the game keeps using
 // its existing asset files.
-// ==========================================
 
 function ensureGroundTexture(scene) {
 
@@ -727,7 +702,7 @@ function ensureGroundTexture(scene) {
     context.fillStyle = gradient;
     context.fillRect(0, 0, 32, 128);
 
-    // Faint strata so the ground keeps a pixel-art feel when stretched.
+    // faint strata so the ground keeps a pixel-art feel when stretched.
     context.fillStyle = "rgba(255, 255, 255, 0.035)";
 
     for (let y = 12; y < 128; y += 22) {
@@ -735,6 +710,49 @@ function ensureGroundTexture(scene) {
     }
 
     scene.textures.addCanvas("forest-ground", canvas);
+}
+
+function ensureMidgroundTexture(scene) {
+
+    if (scene.textures.exists("forest-midground")) {
+        return;
+    }
+
+    const width = 512;
+    const height = 160;
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    ctx.clearRect(0, 0, width, height);
+
+    // soft distant treeline silhouette (procedural, no external asset needed).
+    ctx.fillStyle = "#0f1a12";
+    ctx.fillRect(0, 110, width, 50);
+
+    const treeXs = [20, 70, 130, 190, 250, 310, 370, 430, 490];
+    treeXs.forEach((x, i) => {
+        const h = 55 + (i % 3) * 18;
+        const baseY = 125;
+        ctx.fillStyle = i % 2 === 0 ? "#132117" : "#0d1811";
+        ctx.beginPath();
+        ctx.moveTo(x, baseY);
+        ctx.lineTo(x + 22, baseY - h);
+        ctx.lineTo(x + 44, baseY);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillRect(x + 18, baseY - 10, 8, 35);
+    });
+
+    // small bushes for depth.
+    ctx.fillStyle = "#16261a";
+    for (let x = 0; x < width; x += 55) {
+        ctx.beginPath();
+        ctx.ellipse(x + 20, 128, 34, 16, 0, 0, Math.PI * 2);
+        ctx.fill();
+    }
+
+    scene.textures.addCanvas("forest-midground", canvas);
 }
 
 function ensureFogTexture(scene) {
@@ -777,7 +795,7 @@ function createFog(scene) {
             .setTint(0xaec4a8)
             .setAlpha(0.05 + Math.random() * 0.045);
 
-        // Normalised position keeps the fog responsive to resizes.
+        // normalised position keeps the fog responsive to resizes.
         wisp.fogX = Math.random();
         wisp.fogY = 0.3 + Math.random() * 0.36;
         wisp.fogScale = 0.42 + Math.random() * 0.22;
@@ -811,9 +829,25 @@ function updateFog(time, delta) {
     });
 }
 
-// ==========================================
-// RESPONSIVE LAYOUT
-// ==========================================
+function updateWorldScroll(delta) {
+
+    if (!backgroundImage || !groundVisual) {
+        return;
+    }
+
+    const seconds = delta / 1000;
+    const speed = getCurrentSpeed();
+
+    // move the world under the runner so forward motion feels real.
+    scrollX += speed * seconds;
+    backgroundImage.tilePositionX = scrollX * 0.2;
+    if (midgroundVisual) {
+        midgroundVisual.tilePositionX = scrollX * 0.45;
+    }
+    groundVisual.tilePositionX = scrollX;
+}
+
+// responsive layout
 
 function getSafeAreaInsets() {
 
@@ -860,7 +894,7 @@ function applyLayout(width, height) {
     viewWidth = width;
     viewHeight = height;
 
-    // Keep the game readable and playable at any screen size
+    // keep the game readable and playable at any screen size
     speedScale = Phaser.Math.Clamp(width / 900, 0.42, 1.35);
     hudScale = Phaser.Math.Clamp(height / 500, 0.62, 1.15);
     overlayScale = Phaser.Math.Clamp(
@@ -880,9 +914,7 @@ function applyLayout(width, height) {
 
     this.physics.world.setBounds(0, 0, width, height);
 
-    // ======================================
-    // BACKGROUND: COVER THE WHOLE SCREEN
-    // ======================================
+    // background: cover the whole screen
 
     const background = this.textures
         .get("forest-background")
@@ -894,32 +926,39 @@ function applyLayout(width, height) {
     );
 
     backgroundImage
-        .setDisplaySize(background.width * cover, background.height * cover)
-        .setPosition(width / 2, height / 2);
+        .setSize(width, height)
+        .setPosition(0, 0)
+        .setTileScale(cover, cover);
+
+    // keep the forest scene anchored nicely as the screen resizes.
+    backgroundImage.tilePositionY = Math.max(0, (background.height * cover - height) * 0.35);
 
     backgroundShade
         .setDisplaySize(width, height)
         .setPosition(width / 2, height / 2);
 
-    // ======================================
-    // GROUND
-    // ======================================
+    // ground
 
     ground.setSize(width, GROUND_HEIGHT);
     ground.setPosition(width / 2, groundTop + GROUND_HEIGHT / 2);
     ground.body.updateFromGameObject();
 
     groundVisual
-        .setDisplaySize(width, GROUND_HEIGHT)
-        .setPosition(0, groundTop);
+        .setSize(width, GROUND_HEIGHT)
+        .setPosition(0, groundTop)
+        .setTileScale(2, GROUND_HEIGHT / 128);
+
+    if (midgroundVisual) {
+        const midHeight = Math.round(Phaser.Math.Clamp(height * 0.28, 120, 190));
+        midgroundVisual
+            .setSize(width, midHeight)
+            .setPosition(0, groundTop + 8)
+            .setTileScale(midHeight / 160, midHeight / 160);
+    }
 
     groundEdge
         .setSize(width, 2)
         .setPosition(0, groundTop);
-
-    groundTexture
-        .setDisplaySize(width, 110)
-        .setPosition(width / 2, groundTop + 20);
 
     fogWisps.forEach((wisp) => {
 
@@ -933,19 +972,18 @@ function applyLayout(width, height) {
             .setPosition(wisp.fogX * width, wisp.fogBaseY);
     });
 
-    // ======================================
-    // KEEP EVERYTHING ON THE GROUND
-    // ======================================
+    // keep everything on the ground
 
     if (player && player.body) {
-        player.x = Phaser.Math.Clamp(width * 0.16, 80, 150);
+        // keep the runner forward enough to show runway ahead.
+        player.x = Phaser.Math.Clamp(width * 0.24, 120, 220);
 
         if (playerWasGrounded) {
-            // Standing (or was about to land): keep the feet on the ground.
+            // standing (or was about to land): keep the feet on the ground.
             player.y = groundTop - playerFootOffset;
             player.body.setVelocityY(0);
         } else {
-            // Mid-jump: preserve the height above the ground.
+            // mid-jump: preserve the height above the ground.
             player.y += dy;
         }
 
@@ -968,9 +1006,7 @@ function applyLayout(width, height) {
         });
     }
 
-    // ======================================
-    // HUD
-    // ======================================
+    // hud
 
     const padLeft = Math.round(18 + 6 * hudScale + insets.left);
     const padRight = Math.round(18 + 6 * hudScale + insets.right);
@@ -1005,7 +1041,7 @@ function applyLayout(width, height) {
 
     if (width < 400) {
 
-        // Keep the narrower HUD stacked on the left so nothing collides.
+        // keep the narrower hud stacked on the left so nothing collides.
         boostText
             .setOrigin(0, 0)
             .setFontSize(smallSize)
@@ -1033,9 +1069,7 @@ function applyLayout(width, height) {
 
     instructionsText.setVisible(hudVisible && width >= 560);
 
-    // ======================================
-    // OVERLAYS
-    // ======================================
+    // overlays
 
     pauseShade
         .setDisplaySize(width, height)
@@ -1045,9 +1079,7 @@ function applyLayout(width, height) {
         .setPosition(width / 2, height / 2)
         .setScale(overlayScale);
 
-    // ======================================
-    // START SCREEN + COUNTDOWN
-    // ======================================
+    // start screen + countdown
 
     startShade
         .setDisplaySize(width, height)
@@ -1071,9 +1103,7 @@ function applyLayout(width, height) {
         )
         .setPosition(width / 2, height * 0.38);
 
-    // ======================================
-    // TOUCH CONTROLS
-    // ======================================
+    // touch controls
 
     if (jumpButton) {
 
@@ -1084,9 +1114,7 @@ function applyLayout(width, height) {
         jumpButtonLabel.setPosition(jumpX, jumpY);
     }
 
-    // ======================================
-    // GAME OVER SCREEN (IF VISIBLE)
-    // ======================================
+    // game over screen (if visible)
 
     if (gameOverShade) {
         gameOverShade
@@ -1129,11 +1157,9 @@ function positionTopControls() {
     }
 }
 
-// ==========================================
-// JUMPING
-// ==========================================
+// jumping
 
-// Distance from the sprite's origin to the bottom of its physics body.
+// distance from the sprite's origin to the bottom of its physics body.
 function getPlayerFootOffset() {
 
     if (!player || !player.body) {
@@ -1160,7 +1186,7 @@ function keepPlayerAboveGround() {
 
     const standY = getPlayerStandY();
 
-    // Safety net: never let the player sink into the ground, even after a
+    // safety net: never let the player sink into the ground, even after a
     // resize or a physics step that skipped separation.
     if (player.y > standY && player.body.velocity.y >= 0) {
         player.y = standY;
@@ -1196,9 +1222,7 @@ function tryJump() {
     }
 }
 
-// ==========================================
-// FULLSCREEN
-// ==========================================
+// fullscreen
 
 function getFullscreenElement() {
     return document.fullscreenElement ||
@@ -1233,7 +1257,7 @@ function enterFullscreen() {
 
         if (request && typeof request.catch === "function") {
             request.catch(() => {
-                // Some browsers/media queries refuse fullscreen; stay inline.
+                // some browsers/media queries refuse fullscreen; stay inline.
                 updateFullscreenLabel.call(this);
             });
         }
@@ -1257,7 +1281,7 @@ function exitFullscreen() {
             request.catch(() => {});
         }
     } catch (error) {
-        // Ignore: the browser will keep the current display mode.
+        // ignore: the browser will keep the current display mode.
     }
 }
 
@@ -1285,10 +1309,8 @@ function updateFullscreenLabel() {
     positionTopControls();
 }
 
-// ==========================================
-// SOUND EFFECTS
-// Small synthesized blips: no audio files needed
-// ==========================================
+// sound effects
+// small synthesized blips: no audio files needed
 
 function getAudioContext() {
 
@@ -1377,7 +1399,7 @@ function playSound(name) {
         }
 
     } catch (error) {
-        // Audio is a nice-to-have; never let it break the game.
+        // audio is a nice-to-have; never let it break the game.
     }
 }
 
@@ -1394,6 +1416,9 @@ function toggleSound() {
 
     if (soundEnabled) {
         playSound("boost");
+        syncBackgroundMusic();
+    } else {
+        stopBackgroundMusic();
     }
 }
 
@@ -1407,9 +1432,81 @@ function updateSoundButton() {
     soundButton.setColor(soundEnabled ? "#A8C77A" : "#BBBBBB");
 }
 
-// ==========================================
-// HUD VISIBILITY
-// ==========================================
+function startBackgroundMusic() {
+
+    if (musicTimer || !soundEnabled || gameOver || !gameStarted || isPaused) {
+        return;
+    }
+
+    const context = getAudioContext();
+
+    if (!context) {
+        return;
+    }
+
+    musicStep = 0;
+
+    const pattern = [73.42, 73.42, 110.0, 73.42, 87.31, 87.31, 98.0, 110.0];
+    const accents = [1, 0, 0.7, 0, 0.9, 0, 0.7, 0.5];
+
+    musicTimer = window.setInterval(() => {
+
+        if (!soundEnabled || gameOver || !gameStarted || isPaused) {
+            return;
+        }
+
+        const ctx = getAudioContext();
+
+        if (!ctx) {
+            return;
+        }
+
+        const index = musicStep % pattern.length;
+        const freq = pattern[index];
+        const accent = accents[index];
+
+        try {
+
+            // low pulse gives a tense, steady "chase" feel.
+            playTone(ctx, freq, 0, 0.16, "triangle", 0.016 + accent * 0.01, freq * 0.98);
+
+            // soft octave blip on strong beats.
+            if (index % 4 === 0) {
+                playTone(ctx, freq * 2, 0.02, 0.08, "sine", 0.007, freq * 2.1);
+            }
+
+            // light percussive tick.
+            if (index === 2 || index === 6) {
+                playTone(ctx, 220 + (index === 6 ? 35 : 0), 0, 0.045, "square", 0.0045, 170);
+            }
+
+        } catch (error) {
+            // music is optional; never break gameplay.
+        }
+
+        musicStep++;
+
+    }, 240);
+}
+
+function stopBackgroundMusic() {
+
+    if (musicTimer) {
+        clearInterval(musicTimer);
+        musicTimer = null;
+    }
+}
+
+function syncBackgroundMusic() {
+
+    if (soundEnabled && gameStarted && !gameOver && !isPaused) {
+        startBackgroundMusic();
+    } else {
+        stopBackgroundMusic();
+    }
+}
+
+// hud visibility
 
 function setHudVisible(visible) {
 
@@ -1429,7 +1526,7 @@ function setHudVisible(visible) {
         fullscreenButton.setVisible(visible && isFullscreenAvailable());
     }
 
-    // Keep the sound control on the start screen, but hide it on game over.
+    // keep the sound control on the start screen, but hide it on game over.
     if (soundButton) {
         soundButton.setVisible(visible || !gameStarted);
     }
@@ -1439,9 +1536,7 @@ function setHudVisible(visible) {
     positionTopControls();
 }
 
-// ==========================================
-// START SCREEN + COUNTDOWN
-// ==========================================
+// start screen + countdown
 
 function startGame() {
 
@@ -1451,13 +1546,14 @@ function startGame() {
 
     gameStarted = true;
 
-    // Unlock audio while we still have the player's tap/click gesture.
+    // unlock audio while we still have the player's tap/click gesture.
     getAudioContext();
 
     startShade.setVisible(false);
     startOverlay.setVisible(false);
 
     setHudVisible.call(this, true);
+    syncBackgroundMusic();
     beginCountdown.call(this);
 }
 
@@ -1519,19 +1615,17 @@ function finishCountdown() {
     countdownText.setVisible(false);
 }
 
-// ==========================================
-// UPDATE FUNCTION
-// Runs repeatedly while the game is playing
-// ==========================================
+// update function
+// runs repeatedly while the game is playing
 
 function update(time, delta) {
 
-    // Stop game logic when paused or game over
+    // stop game logic when paused or game over
     if (gameOver || isPaused || !gameStarted) {
         return;
     }
 
-    // Wait for the 3, 2, 1, GO! countdown before gameplay starts
+    // wait for the 3, 2, 1, go! countdown before gameplay starts
     if (isCountingDown) {
         updateCountdown.call(this, delta);
         return;
@@ -1540,10 +1634,9 @@ function update(time, delta) {
     keepPlayerAboveGround();
 
     updateFog(time, delta);
+    updateWorldScroll(delta);
 
-    // ======================================
-    // TEMPORARY SLOWDOWN AFTER LOSING A LIFE
-    // ======================================
+    // temporary slowdown after losing a life
 
     if (isLifeSlow) {
 
@@ -1554,30 +1647,41 @@ function update(time, delta) {
             isLifeSlow = false;
             lifeSlowTimer = 0;
 
-            // Restore the correct world speed
+            // restore the correct world speed
             setWorldSpeed(getCurrentSpeed());
         }
     }
 
-    // ======================================
-    // TRACK SURVIVAL TIME
-    // ======================================
+    // track survival time
 
     gameTime += delta;
 
-    // Increase speed after 20 seconds
-    if (gameTime >= 20000 && normalSpeed !== lateGameSpeed) {
+    // gradual difficulty progression
+    // speed ramps up over time and is capped.
 
-        normalSpeed = lateGameSpeed;
+    const targetSpeed = Math.min(
+        maxNormalSpeed,
+        startingSpeed + Math.floor(gameTime / speedRampInterval) * speedRampAmount
+    );
 
-        if (!isBoostActive) {
+    const targetObstacleDelay = Phaser.Math.Clamp(
+        maxObstacleDelay - Math.floor(gameTime / 6000) * 60,
+        minObstacleDelay,
+        maxObstacleDelay
+    );
+
+    if (normalSpeed !== targetSpeed) {
+
+        normalSpeed = targetSpeed;
+
+        if (!isBoostActive && !isLifeSlow) {
             setWorldSpeed(getCurrentSpeed());
         }
     }
 
-    // ======================================
-    // KEYBOARD JUMP
-    // ======================================
+    nextObstacleDelay = targetObstacleDelay;
+
+    // keyboard jump
 
     if (
         Phaser.Input.Keyboard.JustDown(cursors.space) ||
@@ -1586,22 +1690,23 @@ function update(time, delta) {
         tryJump();
     }
 
-    // ======================================
-    // SPAWN OBSTACLES
-    // ======================================
+    // spawn obstacles
 
     obstacleTimer += delta;
 
-    if (obstacleTimer >= 1500) {
+    if (obstacleTimer >= nextObstacleDelay) {
 
         spawnObstacle(this);
 
         obstacleTimer = 0;
+        // small randomness keeps the rhythm from feeling mechanical.
+        nextObstacleDelay = Phaser.Math.Between(
+            Math.max(minObstacleDelay, targetObstacleDelay - 120),
+            targetObstacleDelay
+        );
     }
 
-    // ======================================
-    // SPAWN SPEED BOOSTS
-    // ======================================
+    // spawn speed boosts
 
     boostSpawnTimer += delta;
 
@@ -1615,9 +1720,7 @@ function update(time, delta) {
         boostSpawnTimer = 0;
     }
 
-    // ======================================
-    // BOOST COUNTDOWN
-    // ======================================
+    // boost countdown
 
     if (isBoostActive) {
 
@@ -1640,9 +1743,7 @@ function update(time, delta) {
         }
     }
 
-    // ======================================
-    // REMOVE OBSTACLES
-    // ======================================
+    // remove obstacles
 
     obstacles.getChildren().forEach((obstacle) => {
 
@@ -1652,13 +1753,13 @@ function update(time, delta) {
 
             scoreText.setText(`Score: ${score}`);
 
+            checkNewHighScore.call(this);
+
             obstacle.destroy();
         }
     });
 
-    // ======================================
-    // REMOVE MISSED BOOSTS
-    // ======================================
+    // remove missed boosts
 
     boosts.getChildren().forEach((boost) => {
 
@@ -1667,9 +1768,7 @@ function update(time, delta) {
         }
     });
 
-    // ======================================
-    // ZOMBIE ESCAPE TIMER
-    // ======================================
+    // zombie escape timer
 
     if (zombie.visible) {
 
@@ -1681,31 +1780,102 @@ function update(time, delta) {
     }
 }
 
-// ==========================================
-// CREATE AN OBSTACLE
-// ==========================================
+// create an obstacle
 
 function spawnObstacle(scene) {
 
+    const types = [
+        {
+            key: "zombie-obstacle",
+            width: 90,
+            height: 70,
+            hitWidth: 70,
+            hitHeight: 45,
+            hitOffsetX: 10,
+            hitOffsetY: 25,
+        },
+        {
+            key: "fallen-log",
+            width: 120,
+            height: 58,
+            hitWidth: 96,
+            hitHeight: 30,
+            hitOffsetX: 12,
+            hitOffsetY: 26,
+        },
+        {
+            key: "skull-pile",
+            width: 84,
+            height: 62,
+            hitWidth: 62,
+            hitHeight: 40,
+            hitOffsetX: 11,
+            hitOffsetY: 20,
+        },
+    ];
+
+    const type = Phaser.Utils.Array.GetRandom(types);
+
     const obstacle = scene.add.image(
-        viewWidth + 60, groundTop + 5, "zombie-obstacle"
+        viewWidth + 60, groundTop + 5, type.key
     );
-    obstacle.setDisplaySize(90, 70);
+
+    obstacle.setDisplaySize(type.width, type.height);
     obstacle.setOrigin(0.5, 1);
 
     scene.physics.add.existing(obstacle);
-
     obstacles.add(obstacle);
 
     obstacle.body.setAllowGravity(false);
     obstacle.body.setImmovable(true);
-    obstacle.body.setSize(70, 45);
+    obstacle.body.setSize(type.hitWidth, type.hitHeight);
+    obstacle.body.setOffset(type.hitOffsetX, type.hitOffsetY);
     obstacle.body.setVelocityX(-getCurrentSpeed());
 }
 
-// ==========================================
-// CREATE SPEED BOOST COLLECTIBLE
-// ==========================================
+// new high score notification
+
+function checkNewHighScore() {
+
+    // only trigger once per run, and only when there was a record to beat.
+    if (
+        newHighScoreShown ||
+        runStartHighScore <= 0 ||
+        score <= runStartHighScore ||
+        !newHighScoreText ||
+        gameOver
+    ) {
+        return;
+    }
+
+    newHighScoreShown = true;
+
+    const insets = getSafeAreaInsets();
+    newHighScoreText
+        .setPosition(viewWidth / 2, Math.round(10 * hudScale + insets.top + 8))
+        .setVisible(true)
+        .setAlpha(0)
+        .setScale(0.6);
+
+    this.tweens.killTweensOf(newHighScoreText);
+    this.tweens.add({
+        targets: newHighScoreText,
+        alpha: 1,
+        scale: 1,
+        y: newHighScoreText.y + 18,
+        duration: 260,
+        ease: "Back.easeOut",
+        yoyo: true,
+        hold: 900,
+        onComplete: () => {
+            newHighScoreText.setVisible(false);
+            newHighScoreText.setAlpha(1);
+            newHighScoreText.setScale(1);
+        },
+    });
+}
+
+// create speed boost collectible
 
 function spawnBoost(scene) {
 
@@ -1723,9 +1893,7 @@ function spawnBoost(scene) {
     boost.body.setVelocityX(-getCurrentSpeed());
 }
 
-// ==========================================
-// COLLECT SPEED BOOST
-// ==========================================
+// collect speed boost
 
 function collectBoost(playerObject, boost) {
 
@@ -1763,16 +1931,14 @@ function showBoostReady() {
         .setText("BOOST: READY");
 }
 
-// ==========================================
-// GET CURRENT WORLD SPEED
-// ==========================================
+// get current world speed
 
 function getCurrentSpeed() {
 
     let speed =
         (isBoostActive ? boostedSpeed : normalSpeed) * speedScale;
 
-    // Apply slowdown after losing a life
+    // apply slowdown after losing a life
     if (isLifeSlow) {
         speed *= lifeSlowMultiplier;
     }
@@ -1780,9 +1946,7 @@ function getCurrentSpeed() {
     return speed;
 }
 
-// ==========================================
-// CHANGE SPEED OF EXISTING OBJECTS
-// ==========================================
+// change speed of existing objects
 
 function setWorldSpeed(speed) {
 
@@ -1795,13 +1959,51 @@ function setWorldSpeed(speed) {
     });
 }
 
-// ==========================================
-// PLAYER HITS AN OBSTACLE
-// ==========================================
+// player damage feedback
+
+function playDamageFeedback() {
+
+    if (!this || !this.tweens || !player) {
+        return;
+    }
+
+    // short red flash on the player.
+    this.tweens.killTweensOf(player);
+    player.setTintFill(0xff6666);
+    this.time.delayedCall(90, () => {
+        if (!player || !player.active) {
+            return;
+        }
+        if (isBoostActive) {
+            player.setTint(0x00d4ff);
+        } else {
+            player.clearTint();
+        }
+    });
+    this.tweens.add({
+        targets: player,
+        alpha: 0.35,
+        duration: 70,
+        yoyo: true,
+        repeat: 2,
+        onComplete: () => {
+            if (player && player.active) {
+                player.setAlpha(1);
+            }
+        },
+    });
+
+    // subtle camera shake.
+    if (this.cameras && this.cameras.main) {
+        this.cameras.main.shake(140, 0.006);
+    }
+}
+
+// player hits an obstacle
 
 function hitObstacle(playerObject, obstacle) {
 
-    // Prevent collisions when the game is stopped
+    // prevent collisions when the game is stopped
     if (gameOver || isPaused) {
         return;
     }
@@ -1809,32 +2011,33 @@ function hitObstacle(playerObject, obstacle) {
     obstacle.destroy();
 
     playSound("hit");
+    playDamageFeedback.call(this);
 
     zombieBumps++;
     showZombie();
 
     if (zombieBumps >= 3) {
 
-        // If the player is on the last heart, the zombie catches them
+        // if the player is on the last heart, the zombie catches them
         if (lives <= 1) {
-            zombie.x = player.x - 30;
+            zombie.x = Math.max(60, player.x - 140);
             endGame.call(this);
             return;
         }
 
-        // Player loses one life
+        // player loses one life
         lives--;
 
-        // Update hearts display
+        // update hearts display
         const hearts =
             "♥ ".repeat(lives) + "♡ ".repeat(3 - lives);
 
         livesText.setText(`LIVES: ${hearts.trim()}`);
 
-        // Reset collision counter for the next life
+        // reset collision counter for the next life
         zombieBumps = 0;
 
-        // Slow the world after losing a life
+        // slow the world after losing a life
         isLifeSlow = true;
         lifeSlowTimer = lifeSlowDuration;
 
@@ -1842,12 +2045,12 @@ function hitObstacle(playerObject, obstacle) {
     }
 }
 
-// ==========================================
-// ZOMBIE VISIBILITY
-// ==========================================
+// zombie visibility
 
 function showZombie() {
-    zombie.x = Math.max(60, player.x - 150);
+    // keep a visible gap between the larger zombie and the player.
+    const gap = Phaser.Math.Clamp(viewWidth * 0.28, 210, 280);
+    zombie.x = Math.max(50, player.x - gap);
     zombie.setVisible(true);
     zombieEscapeTimer = zombieEscapeTime;
 }
@@ -1858,19 +2061,19 @@ function hideZombie() {
     zombieEscapeTimer = 0;
 }
 
-// ==========================================
-// END THE GAME
-// ==========================================
+// end the game
 
 function endGame() {
 
     gameOver = true;
 
+    stopBackgroundMusic();
+
     playSound("gameover");
 
     setHudVisible.call(this, false);
 
-    // Save a new high score
+    // save a new high score
     if (score > highScore) {
 
         highScore = score;
@@ -1880,33 +2083,29 @@ function endGame() {
         highScoreText.setText(`Best: ${highScore}`);
     }
 
-    // Stop the player
+    // stop the player
     player.body.setVelocity(0, 0);
     player.body.setAllowGravity(false);
     player.anims.stop();
 
-    // Stop obstacles
+    // stop obstacles
     obstacles.getChildren().forEach((obstacle) => {
         obstacle.body.setVelocityX(0);
     });
 
-    // Stop boosts
+    // stop boosts
     boosts.getChildren().forEach((boost) => {
         boost.body.setVelocityX(0);
     });
 
-    // ======================================
-    // GAME OVER BACKGROUND
-    // ======================================
+    // game over background
 
     gameOverShade = this.add.rectangle(
         viewWidth / 2, viewHeight / 2,
         viewWidth, viewHeight, 0x000000, 0.65
     ).setDepth(100);
 
-    // ======================================
-    // GAME OVER PANEL
-    // ======================================
+    // game over panel
 
     const panel = this.add.rectangle(
         0, 0, 470, 310, 0x263D2B
@@ -1914,9 +2113,7 @@ function endGame() {
 
     panel.setStrokeStyle(3, 0x647A43);
 
-    // ======================================
-    // GAME TITLE
-    // ======================================
+    // game title
 
     const gameTitle = this.add.text(0, -125, "RUN BRO", {
         fontSize: "20px",
@@ -1924,9 +2121,7 @@ function endGame() {
         fontStyle: "bold",
     }).setOrigin(0.5);
 
-    // ======================================
-    // GAME OVER HEADING
-    // ======================================
+    // game over heading
 
     const gameOverHeading = this.add.text(0, -85, "GAME OVER", {
         fontSize: "36px",
@@ -1934,20 +2129,16 @@ function endGame() {
         fontStyle: "bold",
     }).setOrigin(0.5);
 
-    // ======================================
-    // ZOMBIE MESSAGE
-    // ======================================
+    // zombie message
 
     const zombieMessage = this.add.text(
-        0, -45, "The zombie finally caught you!", {
+        0, -45, "The zombie caught you!", {
             fontSize: "17px",
             color: "#FFFFFF",
         }
     ).setOrigin(0.5);
 
-    // ======================================
-    // FINAL SCORE
-    // ======================================
+    // final score
 
     const finalScore = this.add.text(0, 0, `FINAL SCORE: ${score}`, {
         fontSize: "23px",
@@ -1955,18 +2146,14 @@ function endGame() {
         fontStyle: "bold",
     }).setOrigin(0.5);
 
-    // ======================================
-    // BEST SCORE
-    // ======================================
+    // best score
 
     const bestScore = this.add.text(0, 35, `BEST SCORE: ${highScore}`, {
         fontSize: "19px",
         color: "#A8C77A",
     }).setOrigin(0.5);
 
-    // ======================================
-    // RESTART BUTTON
-    // ======================================
+    // restart button
 
     const restartText = this.add.text(
         0, 100, "PLAY AGAIN", {
@@ -1982,7 +2169,7 @@ function endGame() {
 
     restartText.setInteractive({ useHandCursor: true });
 
-    // Button hover effect
+    // button hover effect
     restartText.on("pointerover", () => {
         restartText.setAlpha(0.7);
     });
@@ -1991,7 +2178,7 @@ function endGame() {
         restartText.setAlpha(1);
     });
 
-    // Restart game
+    // restart game
     restartText.on("pointerdown", () => {
         this.scene.restart();
     });
@@ -2012,13 +2199,11 @@ function endGame() {
     gameOverOverlay.setScale(overlayScale);
 }
 
-// ==========================================
-// PAUSE AND RESUME THE GAME
-// ==========================================
+// pause and resume the game
 
 function togglePause() {
 
-    // Don't allow pausing after game over or before the game starts
+    // don't allow pausing after game over or before the game starts
     if (gameOver || !gameStarted) {
         return;
     }
@@ -2027,7 +2212,7 @@ function togglePause() {
 
     if (isPaused) {
 
-        // Pause physics and player animation
+        // pause physics and player animation
         this.physics.world.pause();
 
         player.anims.pause();
@@ -2040,7 +2225,7 @@ function togglePause() {
 
     } else {
 
-        // Resume physics and player animation
+        // resume physics and player animation
         this.physics.world.resume();
 
         player.anims.resume();
@@ -2051,5 +2236,6 @@ function togglePause() {
         pauseButton.setText("PAUSE");
         positionTopControls();
     }
+
+    syncBackgroundMusic();
 }
-  
